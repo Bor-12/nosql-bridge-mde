@@ -1,0 +1,10 @@
+# Floci utiliza el manifiesto generado por Terraform en infra/environments/local.
+execution:
+  provider: ecs
+  parallelism: 1
+  timeoutSeconds: 600
+
+providers:
+  ecs:
+    deploymentFile: ../../infra/environments/local/brg-ecs-deployment.json
+    emulatorEndpoint: http://127.0.0.1:4566

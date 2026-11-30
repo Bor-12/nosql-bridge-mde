@@ -222,9 +222,29 @@ describe('CLI public commands', () => {
     it('documents distributed execution without a Java runtime override', () => {
         const result = run('run', '--help');
         expect(result.status).toBe(0);
-        expect(result.stdout).toContain('Docker');
+        expect(result.stdout).toContain('ECS in Floci or AWS');
         expect(result.stdout).toContain('--logs-dir <directory>');
         expect(result.stdout).not.toContain('--runtime');
+    });
+
+    it('rejects the removed Docker provider before compiling the model', () => {
+        copyFixture('minimal.brg');
+        writeFileSync(path.join(directory, 'legacy.yaml'), 'execution:\n  provider: docker\n');
+        const result = run('run', 'minimal.brg', '--config', 'legacy.yaml');
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('Use "ecs" with a Floci or AWS deployment manifest.');
+        expect(readdirSync(directory).sort()).toEqual(['legacy.yaml', 'minimal.brg']);
+    });
+
+    it('exits nonzero when the ECS manifest cannot be read', () => {
+        copyFixture('minimal.brg');
+        writeFileSync(path.join(directory, 'bridge.yaml'), 'providers:\n  ecs:\n    deploymentFile: ./missing.json\n');
+
+        const result = run('run', 'minimal.brg', '--config', 'bridge.yaml');
+
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('Cannot read ECS deployment manifest');
+        expect(result.stdout).not.toContain('COMPLETED');
     });
 
     it('continues documenting output selection for compile', () => {

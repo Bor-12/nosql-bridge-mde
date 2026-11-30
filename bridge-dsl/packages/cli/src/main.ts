@@ -2,7 +2,7 @@ import { BridgeLanguageMetaData } from 'bridge-language';
 import chalk from 'chalk';
 import { Command } from 'commander';
 import { compileAction, runAction, validateAction } from './actions.js';
-import { cleanupRun } from './execution/docker.js';
+import { cleanupEcs } from './execution/ecs/provider.js';
 import * as url from 'node:url';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -36,12 +36,15 @@ export default async function(): Promise<void> {
         .command('run')
         .argument('<file>', `source file (possible file extensions: ${fileExtensions})`)
         .option('-o, --output <file>', 'output plan file (default: <source-name>.plan.json beside the source)')
-        .requiredOption('--config <file>', 'connections and execution configuration (bridge.yaml)')
+        .requiredOption('--config <file>', 'ECS execution configuration (Floci or AWS)')
         .option('--logs-dir <directory>', 'directory for runtime logs (relative to the current working directory)')
-        .description('Compiles a BRG model and runs the distributed runtime through Docker.')
+        .description('Compiles a BRG model and runs it through ECS in Floci or AWS.')
         .action(runAction);
 
-    program.command('cleanup').argument('<execution-id>').description('Remove owned containers from an interrupted execution.').action(async id => { await cleanupRun(id); });
+    program.command('cleanup')
+        .argument('<execution-id>')
+        .description('Clean up resources owned by an interrupted execution.')
+        .action(cleanupEcs);
 
     try {
         await program.parseAsync(process.argv);

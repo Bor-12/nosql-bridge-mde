@@ -7,9 +7,8 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { compileAction, validateAction } from '../src/actions.js';
-
-
+import { compileAction, runAction, validateAction } from '../src/actions.js';
+import * as ecsRuntime from '../src/execution/ecs/provider.js';
 import { extractAstNode, extractDocument } from '../src/util.js';
 
 const fixtures = fileURLToPath(new URL('../../../test-inputs/', import.meta.url));
@@ -64,6 +63,26 @@ describe('Document loading utilities', () => {
 });
 
 describe('CLI actions', () => {
+    it('reports a failed ECS execution without printing completion', async () => {
+        const source = copyFixture();
+        const config = path.join(directory, 'bridge.yaml');
+        const logsDir = path.join(directory, 'migration logs');
+        writeFileSync(config, 'execution:\n  parallelism: 2\nproviders:\n  ecs:\n    deploymentFile: ./deployment.json\n');
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const execute = vi.spyOn(ecsRuntime, 'runEcs').mockResolvedValue({
+            status: 'failed', id: 'brg-test', durationMs: 2000, acknowledged: 0, published: 1,
+            cleanupComplete: false, message: 'Workers did not stop.'
+        });
+
+        await expect(runAction(source, { config, logsDir })).rejects.toThrow('FAILED brg-test after 2.00s. Workers did not stop.');
+        expect(execute).toHaveBeenCalledWith(
+            expect.objectContaining({ logsDir, plan: expect.objectContaining({ bridgeName: 'ProductBridge', planVersion: 1 }) }),
+            { deploymentFile: path.join(directory, 'deployment.json'), emulatorEndpoint: undefined },
+            2
+        );
+        expect(log.mock.calls.flat().some(line => String(line).startsWith('COMPLETED '))).toBe(false);
+    });
+
     it('rejects infrastructure credentials and endpoints in the DSL', async () => {
         const source = copyFixture();
         writeFileSync(source, readFileSync(source, 'utf8').replace('database "shop"', 'database "shop" uri "mongodb://example:27017"'));

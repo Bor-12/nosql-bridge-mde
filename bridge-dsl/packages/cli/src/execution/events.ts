@@ -24,19 +24,29 @@ export class RunProgress {
     expected?: number;
     state: RunState = 'STARTED';
     // Worker events may arrive before the orchestrator's STARTED event is read.
-    private readonly pending: RuntimeEvent[] = [];
+    private readonly pending: { event: RuntimeEvent; role: 'orchestrator' | 'worker' }[] = [];
+    private readonly pendingAcks = new Set<string>();
     private readonly acknowledged = new Set<number>();
     get completedUnits(): number { return this.acknowledged.size; }
+    hasAcknowledged(event: RuntimeEvent): boolean {
+        if (this.migrationId) return event.migrationId === this.migrationId && this.acknowledged.has(event.workUnitId!);
+        return this.pendingAcks.has(`${event.migrationId}:${event.workUnitId}`);
+    }
     accept(event: RuntimeEvent, role: 'orchestrator' | 'worker'): void {
         if (role === 'orchestrator' && event.type === 'STARTED') {
             if (this.migrationId && this.migrationId !== event.migrationId) throw new Error('Orchestrator changed migration identity.');
             this.migrationId = event.migrationId;
-            for (const pending of this.pending.splice(0)) this.accept(pending, 'worker');
+            for (const pending of this.pending.splice(0)) this.accept(pending.event, pending.role);
+            this.pendingAcks.clear();
         }
         if (!this.migrationId) {
             if (event.type !== 'READY') {
+                if (role === 'worker' && event.type === 'ACKNOWLEDGED') {
+                    if (this.hasAcknowledged(event)) return;
+                    this.pendingAcks.add(`${event.migrationId}:${event.workUnitId}`);
+                }
                 if (this.pending.length >= 1000000) throw new Error('Too many events before migration identity.');
-                this.pending.push(event);
+                this.pending.push({ event, role });
             }
             return;
         }

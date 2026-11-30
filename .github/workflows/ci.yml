@@ -10,6 +10,27 @@ permissions:
   contents: read
 
 jobs:
+  terraform:
+    name: Terraform
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: '1.17.1'
+          terraform_wrapper: false
+      - name: Format and validate
+        run: |
+          terraform fmt -check -recursive infra
+          for root in infra/environments/local infra/environments/aws; do
+            terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$root" validate -no-color
+          done
+
   dsl:
     name: DSL / CLI
     runs-on: ubuntu-24.04
@@ -62,23 +83,16 @@ jobs:
       - name: Build and test all modules
         run: mvn --batch-mode --no-transfer-progress verify
 
-  docker:
-    name: Docker images
+  floci:
+    name: ECS migration on Floci
     needs: [runtime, dsl]
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: bridge-runtime
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build worker image
-        run: docker build --file bridge-worker/Dockerfile --tag bridge-worker:ci .
-      - name: Build orchestrator image
-        run: docker build --file bridge-orchestrator/Dockerfile --tag bridge-orchestrator:ci .
-      - name: Set up Node.js for distributed CLI test
+      - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
@@ -90,20 +104,52 @@ jobs:
           npm ci
           npm run langium:generate
           npm run build
-      - name: Test distributed migration through CLI
-        working-directory: .
-        shell: bash
-        run: bash ./scripts/test-cli.sh --workers 2 --check-failure
-      - name: Test separate networks and shared AWS profile
-        working-directory: .
-        shell: bash
-        run: bash ./scripts/test-cli.sh --workers 1 --via-host --use-profile
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: '1.17.1'
+          terraform_wrapper: false
+      - name: Build and prepare the local ECS runtime
+        run: |
+          docker compose -f infra/docker/compose.images.yaml build
+          docker compose -f infra/compose.floci.yaml up -d --wait
+          timeout 60 bash -c 'until AWS_ACCESS_KEY_ID=000000000000 AWS_SECRET_ACCESS_KEY=floci-test-only aws --endpoint-url http://127.0.0.1:4566 --region us-east-1 sts get-caller-identity >/dev/null 2>&1; do sleep 2; done'
+          terraform -chdir=infra/environments/local init -input=false -lockfile=readonly
+          terraform -chdir=infra/environments/local apply -input=false -auto-approve -var-file=floci.tfvars
+      - name: Test the ECS runtime and CLI
+        env:
+          AWS_ACCESS_KEY_ID: '000000000000'
+          AWS_SECRET_ACCESS_KEY: floci-test-only
+        run: |
+          node bridge-dsl/packages/cli/bin/cli.js validate examples/migration.large.brg
+          node bridge-dsl/packages/cli/bin/cli.js validate examples/migration.errors.brg
+          node bridge-dsl/packages/cli/bin/cli.js compile examples/migration.brg
+          pwsh -NoProfile -File infra/smoke-floci.ps1 -Plan examples/migration.plan.json
+          docker compose -f infra/compose.floci.yaml exec -T mongodb mongosh --quiet --eval 'const fixture = {_id:"floci-demo-1", fixture:"bridge-products-small-v1"}; if (db.getSiblingDB("bridge_small").products.updateOne(fixture, {$set:{stock:"27"}}).modifiedCount !== 1) quit(1)'
+          node bridge-dsl/packages/cli/bin/cli.js run examples/migration.brg --config examples/config/bridge.floci.yaml --logs-dir "$RUNNER_TEMP/brg-cli-logs"
+          stock=$(aws --endpoint-url http://127.0.0.1:4566 --region us-east-1 dynamodb get-item --table-name Products --consistent-read --key '{"id":{"S":"floci-demo-1"}}' --query 'Item.stock.N' --output text)
+          test "$stock" = '27'
+          set -- "$RUNNER_TEMP/brg-cli-logs"/brg-*
+          test "$#" -eq 1
+          test -s "$1/events.jsonl"
+          node bridge-dsl/packages/cli/bin/cli.js cleanup "${1##*/}"
+          pwsh -NoProfile -File examples/data/load-products.ps1 -Dataset small
+          docker compose -f infra/compose.floci.yaml exec -T mongodb mongosh --quiet --eval 'const p = db.getSiblingDB("bridge_small").products.findOne({_id:"floci-demo-1", fixture:"bridge-products-small-v1"}); if (p?.stock !== "2") quit(1)'
+      - name: Collect Floci logs
+        if: always()
+        run: docker compose -f infra/compose.floci.yaml logs --no-color > floci-ci.log
       - name: Preserve E2E diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cli-e2e-diagnostics
-          path: scripts/test-results/
+          path: |
+            ~/.brg/runs/
+            ${{ runner.temp }}/brg-cli-logs/
+            floci-ci.log
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
+      - name: Stop the local laboratory
+        if: always()
+        run: docker compose -f infra/compose.floci.yaml down

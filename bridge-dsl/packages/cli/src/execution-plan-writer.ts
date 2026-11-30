@@ -1,14 +1,13 @@
-import { createExecutionPlan, type BridgeModel } from 'bridge-language';
+import type { BridgeExecutionPlan } from 'bridge-language';
 import * as fs from 'node:fs';
 import { extractDestinationAndName } from './util.js';
 
 export function writeExecutionPlan(
-    model: BridgeModel,
+    executionPlan: BridgeExecutionPlan,
     destination: string
 ): string {
     const data = extractDestinationAndName(destination);
 
-    const executionPlan = createExecutionPlan(model);
     const content = JSON.stringify(executionPlan, null, 2);
 
     if (!fs.existsSync(data.destination)) {
