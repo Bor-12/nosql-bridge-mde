@@ -1,1 +1,2 @@
 scripts/*.sh text eol=lf
+infra/docker/*.sh text eol=lf

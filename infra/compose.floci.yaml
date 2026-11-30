@@ -1,0 +1,36 @@
+name: nosql-bridge-floci
+
+services:
+  floci:
+    image: floci/floci:2.5.0
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      FLOCI_BASE_URL: http://127.0.0.1:4566
+      FLOCI_DEFAULT_ACCOUNT_ID: "000000000000"
+      FLOCI_DEFAULT_REGION: us-east-1
+      FLOCI_SERVICES_DOCKER_NETWORK: nosql-bridge-floci
+      FLOCI_SERVICES_ECS_DOCKER_NETWORK: nosql-bridge-floci
+      FLOCI_SERVICES_ECS_MOCK: "false"
+      FLOCI_SERVICES_ECS_IMAGE_PULL_BEHAVIOR: prefer-cached
+      FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [bridge]
+
+  mongodb:
+    image: mongodb/mongodb-community-server:8.0-ubi8
+    networks: [bridge]
+    volumes:
+      - mongodb_data:/data/db
+      # Standalone MongoDB does not use the config-server data directory.
+      - type: tmpfs
+        target: /data/configdb
+
+volumes:
+  mongodb_data:
+    name: mongodb_data
+
+networks:
+  bridge:
+    name: nosql-bridge-floci

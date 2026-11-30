@@ -18,9 +18,25 @@ target
 
 .env
 .env.*
+/*.plan.json
+/examples/*.plan.json
 
 /TFG_CONTEXT.md
 
 /scripts/*
-!/scripts/test-cli.sh
-/scripts/test-results/
+
+# Terraform state, saved plans and local inputs
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+/infra/environments/*/brg-ecs-deployment.json
+!/infra/environments/local/floci.tfvars
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json

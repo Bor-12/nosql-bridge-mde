@@ -1,0 +1,36 @@
+name: nosql-bridge-ecs-images
+
+services:
+  orchestrator-base:
+    image: nosql-bridge-ecs-orchestrator-base:1.0.0
+    platform: linux/amd64
+    build:
+      context: ../../bridge-runtime
+      dockerfile: bridge-orchestrator/Dockerfile
+
+  worker-base:
+    image: nosql-bridge-ecs-worker-base:1.0.0
+    platform: linux/amd64
+    build:
+      context: ../../bridge-runtime
+      dockerfile: bridge-worker/Dockerfile
+
+  orchestrator:
+    image: nosql-bridge-ecs-orchestrator:1.0.0
+    platform: linux/amd64
+    build:
+      context: ../..
+      dockerfile: infra/docker/runtime.Dockerfile
+      target: ecs-orchestrator
+      additional_contexts:
+        bridge-orchestrator: service:orchestrator-base
+
+  worker:
+    image: nosql-bridge-ecs-worker:1.0.0
+    platform: linux/amd64
+    build:
+      context: ../..
+      dockerfile: infra/docker/runtime.Dockerfile
+      target: ecs-worker
+      additional_contexts:
+        bridge-worker: service:worker-base

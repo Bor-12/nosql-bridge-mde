@@ -1,0 +1,11 @@
+bridge:
+  mongodb:
+    uri: ${BRIDGE_MONGODB_URI}
+  sqs:
+    region: ${BRIDGE_AWS_REGION}
+    queue-url: ${BRIDGE_SQS_QUEUE_URL}
+    visibility-timeout-seconds: ${BRIDGE_VISIBILITY_TIMEOUT_SECONDS:120}
+  dynamodb:
+    region: ${BRIDGE_AWS_REGION}
+  orchestrator:
+    records-per-partition: ${BRIDGE_RECORDS_PER_PARTITION:1000}

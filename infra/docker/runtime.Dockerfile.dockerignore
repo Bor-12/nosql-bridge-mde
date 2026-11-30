@@ -1,0 +1,5 @@
+**
+!infra/
+!infra/docker/
+!infra/docker/bridge.ecs.yaml
+!infra/docker/start-orchestrator.sh
