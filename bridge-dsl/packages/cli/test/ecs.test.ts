@@ -162,6 +162,9 @@ class FakeDeployment {
     launchFailure?: 'reject' | 'api-reject' | 'lost-running' | 'lost-stopped' | 'unknown';
     readyWorkers = new Set<string>();
     stoppedTasks: string[] = [];
+    crashedWorkers = new Set<string>();
+    replacementStarted = false;
+    recoverOnReplacement = false;
 
     private event(logStreamName: string, type: string, suffix: string, fields: object = {}) {
         return {
@@ -178,7 +181,9 @@ class FakeDeployment {
                 lastStatus: this.orchestrator, containers: [{ name: 'orchestrator', exitCode: this.exitCode }]
             };
         }
-        return { taskArn: arn, lastStatus: this.count ? 'RUNNING' : 'STOPPED', containers: [{ name: 'worker', exitCode: 0 }] };
+        const crashed = this.crashedWorkers.has(arn);
+        return { taskArn: arn, lastStatus: this.count && !crashed ? 'RUNNING' : 'STOPPED',
+            stopCode: crashed ? 'UserInitiated' : undefined, containers: [{ name: 'worker', exitCode: crashed ? 143 : 0 }] };
     }
 
     readonly send = vi.fn(async (command: { input: Record<string, any> }, options?: { abortSignal?: AbortSignal }) => {
@@ -200,7 +205,12 @@ class FakeDeployment {
                 return { services: [{ status: 'ACTIVE', taskDefinition: fixture.workerTaskDefinition,
                     desiredCount: this.count, runningCount: this.count, pendingCount: 0 }] };
             case 'ListTasksCommand':
-                if (input.serviceName) return { taskArns: Array.from({ length: this.count }, (_, n) => taskArn(`worker-${n}`)) };
+                if (input.serviceName) {
+                    const active = Array.from({ length: this.count }, (_, n) => taskArn(`worker-${n}`))
+                        .filter(arn => !this.crashedWorkers.has(arn));
+                    if (this.count && this.replacementStarted) active.push(taskArn('worker-replacement'));
+                    return { taskArns: active };
+                }
                 if (input.startedBy) return { taskArns: this.orchestrator === 'RUNNING' ? [taskArn('orch')] : [] };
                 if (input.desiredStatus === 'STOPPED') {
                     return { taskArns: this.orchestrator === 'STOPPED' ? [taskArn('unrelated'), taskArn('orch')] : [] };
@@ -261,6 +271,15 @@ class FakeDeployment {
                 }
                 if (this.launched && this.workerFailed) {
                     events.push(this.event(streams[0], 'FAILED', 'work-unit-failure'));
+                } else if (this.launched && this.recoverOnReplacement) {
+                    events.push(this.event(streams[0], 'PROCESSING', 'original-attempt', { workUnitId: 0 }),
+                        this.event(streams[1], 'ACKNOWLEDGED', 'survivor-ack', { workUnitId: 1 }));
+                    if (this.replacementStarted) {
+                        const replacement = streams.find(name => name.endsWith('/worker-replacement'))!;
+                        events.push(this.event(replacement, 'PROCESSING', 'redelivery', { workUnitId: 0 }),
+                            this.event(replacement, 'ACKNOWLEDGED', 'recovered-ack', { workUnitId: 0 }));
+                        this.orchestrator = 'STOPPED';
+                    }
                 } else if (this.launched && this.acknowledged && (!this.waitForAckPoll || this.publicationPolls >= 2)) {
                     const stream = streams[0];
                     events.push(this.event(stream, 'ACKNOWLEDGED', 'ack-1', { workUnitId: 1 }),
@@ -331,6 +350,68 @@ describe('ECS migration lifecycle through the provider', () => {
         expect((await readReceipt()).orchestratorStopped).toBe(true);
         const log = await readFile(path.join(home, '.brg', 'runs', id, 'events.jsonl'), 'utf8');
         expect(log.match(/"type":"ACKNOWLEDGED"/g)).toHaveLength(2);
+        expect(log).not.toContain('"type":"WORKER_STOPPED"');
+    });
+
+    it('keeps the survivor active and completes when an ECS replacement acknowledges the same WorkUnit', async () => {
+        lab.recoverOnReplacement = true;
+        lab.waitForAckPoll = true;
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        pauses.onPoll = () => {
+            if (lab.publicationPolls === 1) lab.crashedWorkers.add(taskArn('worker-0'));
+            if (lab.publicationPolls === 2) lab.replacementStarted = true;
+        };
+        expect(await run(2)).toMatchObject({ status: 'completed', acknowledged: 2, published: 2, cleanupComplete: true });
+        expect(lab.scaled).toEqual([2, 0]);
+        expect(calls('RunTaskCommand')).toHaveLength(1);
+        expect(warning).toHaveBeenCalledOnce();
+        const log = await readFile(path.join(home, '.brg', 'runs', id, 'events.jsonl'), 'utf8');
+        const events = log.trim().split('\n').map(line => JSON.parse(line));
+        expect(events.filter(event => event.type === 'WORKER_STOPPED')).toMatchObject([
+            { taskArn: taskArn('worker-0'), stopCode: 'UserInitiated', exitCode: 143 }
+        ]);
+        expect(events.filter(event => event.workUnitId === 0 && event.type === 'PROCESSING')
+            .map(event => event.logStream)).toEqual(['ecs/worker/worker-0', 'ecs/worker/worker-replacement']);
+        expect(events.filter(event => event.workUnitId === 0 && event.type === 'ACKNOWLEDGED'))
+            .toMatchObject([{ logStream: 'ecs/worker/worker-replacement' }]);
+    });
+
+    it.each([
+        [1, 'No operational Workers remain'],
+        [2, 'A second Worker stopped']
+    ])('fails when %i successive Worker stops exceed the available recovery capacity', async (workers, message) => {
+        lab.acknowledged = false;
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        pauses.onPoll = () => lab.crashedWorkers.add(taskArn(`worker-${lab.publicationPolls - 1}`));
+        expect(await run(workers)).toMatchObject({ status: 'failed', message: expect.stringContaining(message), cleanupComplete: true });
+        expect(lab.scaled).toEqual([workers, 0]);
+    });
+
+    it('times out if an isolated Worker stop never yields a recovered ACK', async () => {
+        lab.acknowledged = false;
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        pauses.onPoll = signal => {
+            if (lab.publicationPolls === 1) lab.crashedWorkers.add(taskArn('worker-0'));
+            if (lab.publicationPolls === 3 && signal === abort.signal) {
+                abort.abort(new DOMException('Migration timed out', 'TimeoutError'));
+            }
+        };
+        expect(await run(2)).toMatchObject({ status: 'timed_out', acknowledged: 0, published: 2, cleanupComplete: true });
+        expect(lab.scaled).toEqual([2, 0]);
+    });
+
+    it('reads the stopped Worker’s FAILED event before treating the stop as recoverable', async () => {
+        lab.acknowledged = false;
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        pauses.onPoll = () => {
+            lab.crashedWorkers.add(taskArn('worker-0'));
+            lab.workerFailed = true;
+        };
+        expect(await run(2)).toMatchObject({ status: 'failed',
+            message: expect.stringContaining('definitive WorkUnit'), cleanupComplete: true });
+        const log = await readFile(path.join(home, '.brg', 'runs', id, 'events.jsonl'), 'utf8');
+        expect(log.indexOf('"type":"FAILED"')).toBeGreaterThanOrEqual(0);
+        expect(log.indexOf('"type":"WORKER_STOPPED"')).toBeGreaterThan(log.indexOf('"type":"FAILED"'));
     });
 
     it('waits for a late ACK outside the live window before declaring success', async () => {

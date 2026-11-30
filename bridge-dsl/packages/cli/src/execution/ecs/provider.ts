@@ -176,36 +176,55 @@ async function execute(request: ExecutionRequest, deployment: EcsDeployment, par
         const orchestratorEvent = (event: RuntimeEvent, name: string, historical: boolean) => onEvent(event, 'orchestrator', name, historical);
 
         phase = 'supervising the migration';
+        const stoppedWorkers = new Set<string>();
         let previous = '';
         while (true) {
             const [orchestrator] = await service.describe([receipt.taskArn], signal);
             const stopped = orchestrator?.lastStatus === 'STOPPED';
-            if (stopped) {
-                receipt.orchestratorStopped = true;
-                if (orchestrator.containers?.find(container => container.name === 'orchestrator')?.exitCode !== 0) {
-                    throw new Error('The Orchestrator stopped without a successful exit. Check its CloudWatch log stream.');
-                }
-            }
+            if (stopped) receipt.orchestratorStopped = true;
+            const workerService = await service.status(signal);
             const workers = await service.workers(signal);
             workers.forEach(arn => {
                 workerArns.add(arn);
                 workerStreams.add(stream('worker', arn));
             });
             const workerTasks = await service.describe([...workerArns], signal);
-            if (workerTasks.some(task => task.lastStatus === 'STOPPED' &&
-                task.containers?.find(container => container.name === 'worker')?.exitCode !== 0)) {
-                throw new Error('A Worker stopped without a successful exit. Check the Worker CloudWatch logs.');
-            }
             await logs.read(deployment.logGroups.orchestrator, [orchestratorStream], signal, orchestratorEvent);
             await logs.read(deployment.logGroups.worker, [...workerStreams], signal, workerEvent);
             if (stopped && progress.state === 'COMPLETED') {
                 await logs.reconcile(deployment.logGroups.orchestrator, [orchestratorStream], signal, orchestratorEvent);
                 await logs.reconcile(deployment.logGroups.worker, [...workerStreams], signal, workerEvent);
             }
+            const newStops = workerTasks.filter(task => task.lastStatus === 'STOPPED' &&
+                task.taskArn && !stoppedWorkers.has(task.taskArn));
+            for (const task of newStops) {
+                const taskArn = task.taskArn!;
+                stoppedWorkers.add(taskArn);
+                const stopCode = task.stopCode ?? 'Unknown';
+                const exitCode = task.containers?.find(container => container.name === 'worker')?.exitCode ?? null;
+                events.push(JSON.stringify({ role: 'worker', type: 'WORKER_STOPPED', migrationId: progress.migrationId,
+                    taskArn, stopCode, exitCode }));
+                console.warn(`Worker stopped: ${taskArn} (${stopCode}, exit code ${exitCode ?? 'unknown'}).`);
+            }
             await flush();
             if (progress.state === 'FAILED') throw new Error('The runtime reported a definitive WorkUnit or publication failure.');
+            if (stopped && orchestrator.containers?.find(container => container.name === 'orchestrator')?.exitCode !== 0) {
+                throw new Error('The Orchestrator stopped without a successful exit. Check its CloudWatch log stream.');
+            }
+            if (workerService.deployments?.some(item => item.rolloutState === 'FAILED')) {
+                throw new Error('ECS reported a failed Worker deployment.');
+            }
             const counts = { migrationId: progress.migrationId, published: progress.expected, acknowledged: progress.completedUnits };
             const complete = stopped && progress.state === 'COMPLETED';
+            if (stoppedWorkers.size > 1) throw new Error('A second Worker stopped during the migration.');
+            if (!complete) {
+                if (newStops.some(task => !ready.has(stream('worker', task.taskArn!)))) {
+                    throw new Error('A Worker stopped before reporting READY.');
+                }
+                if (!workerTasks.some(task => task.lastStatus === 'RUNNING' && task.taskArn && ready.has(stream('worker', task.taskArn)))) {
+                    throw new Error('No operational Workers remain.');
+                }
+            }
             const current = { ...counts, state: complete ? 'COMPLETED' as const : progress.state === 'COMPLETED' ? 'PROCESSING' as const : progress.state };
             const fingerprint = JSON.stringify(current);
             if (fingerprint !== previous && !complete) request.onProgress?.(current);
