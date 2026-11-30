@@ -577,11 +577,22 @@ class DynamoTargetConnectorTest {
     }
 
     @Test
+    void rejectsEmptyMappedPartitionKeyBeforeCallingDynamoDb() {
+        LogicalRecord record = new LogicalRecord(Map.of("id", new LogicalValue.StringValue("")));
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> connector.writeBatch(List.of(record)));
+
+        assertTrue(exception.getMessage().contains("nonempty string"));
+        assertTrue(exception.getMessage().endsWith(": id"));
+        verifyNoInteractions(dynamoDbClient);
+    }
+
+    @Test
     void invalidKeysAndUnsupportedLogicalValuesFailBeforeAws() {
         for (LogicalRecord record : List.of(
                 new LogicalRecord(Map.of()),
                 new LogicalRecord(Map.of("id", new LogicalValue.NullValue())),
-                new LogicalRecord(Map.of("id", new LogicalValue.StringValue(""))),
                 new LogicalRecord(Map.of("id", new LogicalValue.StringValue("é".repeat(1025)))),
                 new LogicalRecord(Map.of("id", new LogicalValue.BooleanValue(true))),
                 new LogicalRecord(Map.of("id", new LogicalValue.BinaryValue(new byte[0]))),

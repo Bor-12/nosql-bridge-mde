@@ -1,0 +1,23 @@
+bridge ProductMigrationErrors {
+    source MongoDB {
+        database "bridge_errors"
+        collection "products"
+    }
+
+    target DynamoDB {
+        table "Products"
+        partitionKey "id"
+    }
+
+    sourceTypes {
+        price string
+        stock string | decimal
+    }
+
+    mapping {
+        targetId -> id
+        name -> name
+        price -> price using toDecimal
+        stock -> stock using toInteger
+    }
+}

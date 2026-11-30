@@ -1,0 +1,27 @@
+bridge ProductMigrationLarge {
+    source MongoDB {
+        database "bridge_large"
+        collection "products"
+    }
+
+    target DynamoDB {
+        table "Products"
+        partitionKey "id"
+    }
+
+    sourceTypes {
+        price string
+        stock string
+    }
+
+    mapping {
+        _id -> id
+        name -> name
+        price -> price using toDecimal
+        stock -> stock using toInteger
+        available -> available
+        tags -> tags
+        details -> details
+        rating -> rating
+    }
+}

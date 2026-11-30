@@ -1,6 +1,6 @@
 bridge ProductMigration {
     source MongoDB {
-        database "shop"
+        database "bridge_small"
         collection "products"
     }
 
@@ -19,5 +19,9 @@ bridge ProductMigration {
         name -> name
         price -> price using toDecimal
         stock -> stock using toInteger
+        available -> available
+        tags -> tags
+        details -> details
+        rating -> rating
     }
 }

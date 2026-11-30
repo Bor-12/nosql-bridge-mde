@@ -142,8 +142,7 @@ class TransformationEngineTest {
 
         IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
                 () -> engine.transform("toInteger", value));
-        assertTrue(exception.getMessage().contains("toInteger"));
-        assertTrue(exception.getMessage().contains("BooleanValue"));
+        assertEquals("Transformation toInteger does not support BooleanValue.", exception.getMessage());
     }
 
     @Test
@@ -169,23 +168,30 @@ class TransformationEngineTest {
 
     @Test
     void rejectsNonNumericStringToInteger() {
-        LogicalValue.StringValue value = new LogicalValue.StringValue("Product");
+        LogicalValue.StringValue value = new LogicalValue.StringValue("two");
 
         assertThrows(NumberFormatException.class, () -> engine.transform("toInteger", value));
     }
 
     @Test
     void rejectsNonNumericStringToDecimal() {
-        LogicalValue.StringValue value = new LogicalValue.StringValue("Product");
+        LogicalValue.StringValue value = new LogicalValue.StringValue("not-a-number");
 
         assertThrows(NumberFormatException.class, () -> engine.transform("toDecimal", value));
     }
 
     @Test
     void rejectsFractionalDecimalToInteger() {
-        LogicalValue.DecimalValue value = new LogicalValue.DecimalValue(new BigDecimal("10.50"));
+        LogicalValue.DecimalValue value = new LogicalValue.DecimalValue(new BigDecimal("2.5"));
 
         assertThrows(ArithmeticException.class, () -> engine.transform("toInteger", value));
+    }
+
+    @Test
+    void rejectsNumericStringOutsideLongRange() {
+        LogicalValue.StringValue value = new LogicalValue.StringValue("9223372036854775808");
+
+        assertThrows(NumberFormatException.class, () -> engine.transform("toInteger", value));
     }
 
     @Test
