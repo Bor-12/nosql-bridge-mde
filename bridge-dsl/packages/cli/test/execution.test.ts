@@ -6,6 +6,18 @@ const event = (type: RuntimeEvent['type'], fields = {}): RuntimeEvent => ({ even
 
 
 describe('migration evidence', () => {
+    it('reports the gaps among confirmed WorkUnits once publication is known', () => {
+        const progress = new RunProgress();
+        progress.accept(event('STARTED'), 'orchestrator');
+        expect(progress.unacknowledgedRanges()).toBeUndefined();
+        progress.accept(event('PUBLISHED', { publishedWorkUnits: 8 }), 'orchestrator');
+        for (const workUnitId of [5, 1, 2, 1]) {
+            progress.accept(event('ACKNOWLEDGED', { workUnitId }), 'worker');
+        }
+        expect(progress.unacknowledgedRanges()).toEqual([
+            { first: 0, last: 0 }, { first: 3, last: 4 }, { first: 6, last: 7 }
+        ]);
+    });
     it.each(['PROCESSING', 'ACKNOWLEDGED'] as const)('keeps processing when PUBLISHED arrives after %s', type => {
         const progress = new RunProgress();
         progress.accept(event(type, { workUnitId: 0 }), 'worker');

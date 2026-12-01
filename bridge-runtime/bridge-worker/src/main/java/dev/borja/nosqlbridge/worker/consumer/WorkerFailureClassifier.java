@@ -11,6 +11,7 @@ import javax.net.ssl.SSLHandshakeException;
 
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoConfigurationException;
+import com.mongodb.MongoCursorNotFoundException;
 import com.mongodb.MongoExecutionTimeoutException;
 import com.mongodb.MongoNodeIsRecoveringException;
 import com.mongodb.MongoNotPrimaryException;
@@ -110,6 +111,7 @@ final class WorkerFailureClassifier {
                     || cause instanceof HttpTimeoutException || cause instanceof ApiCallTimeoutException
                     || cause instanceof ApiCallAttemptTimeoutException || cause instanceof MongoSocketException
                     || cause instanceof MongoTimeoutException || cause instanceof MongoExecutionTimeoutException
+                    || cause instanceof MongoCursorNotFoundException
                     || cause instanceof MongoNotPrimaryException || cause instanceof MongoNodeIsRecoveringException) {
                 current = Kind.TRANSIENT;
             } else if (cause instanceof MongoCommandException command

@@ -4,7 +4,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.LongConsumer;
 
+import com.mongodb.MongoCursorNotFoundException;
+import com.mongodb.MongoTimeoutException;
+import com.mongodb.ServerAddress;
+import org.bson.BsonDocument;
+import org.slf4j.MDC;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,7 +33,9 @@ import dev.borja.nosqlbridge.common.work.WorkUnit;
 import dev.borja.nosqlbridge.common.work.WorkUnitId;
 import dev.borja.nosqlbridge.common.work.WorkUnitMessage;
 import dev.borja.nosqlbridge.worker.execution.WorkUnitResult;
+import dev.borja.nosqlbridge.worker.config.WorkerBackoffProperties;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -35,6 +43,8 @@ import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -114,6 +124,98 @@ class WorkerConsumerTest {
     @BeforeEach
     void setUp() {
         consumer = new WorkerConsumer(workQueue, workUnitExecutor);
+    }
+
+    @Test
+    void retriesMongoReadWithinOneDeliveryAndKeepsLeaseUntilAck() {
+        BridgeExecutionPlan mongo = new BridgeExecutionPlan(1, "test",
+                new ConnectorPlan("mongodb", Map.of()), plan.target(), "drop", "omit", List.of());
+        Delivery mongoDelivery = new Delivery(new WorkUnitMessage(unit, mongo), "mongo-receipt");
+        WorkQueue.Lease lease = mock(WorkQueue.Lease.class);
+        LongConsumer wait = mock(LongConsumer.class);
+        WorkerConsumer retrying = new WorkerConsumer(workQueue, workUnitExecutor, 3, wait);
+        WorkUnitResult result = new WorkUnitResult(unit.migrationId(), unit.workUnitId(), 1, 1);
+        when(workQueue.receive()).thenReturn(Optional.of(mongoDelivery));
+        when(workQueue.maintainVisibility(mongoDelivery)).thenReturn(lease);
+        when(workUnitExecutor.execute(unit, mongo)).thenAnswer(invocation -> {
+            MDC.put("phase", "source_open");
+            throw new MongoTimeoutException("temporary Mongo failure");
+        }).thenAnswer(invocation -> {
+            MDC.put("phase", "source_read");
+            throw new MongoCursorNotFoundException(1,
+                    BsonDocument.parse("{code: 43, errmsg: 'Cursor not found'}"), new ServerAddress());
+        }).thenReturn(result);
+
+        assertSame(result, retrying.processOne().orElseThrow());
+
+        InOrder order = inOrder(workQueue, lease, workUnitExecutor, wait);
+        order.verify(workQueue).receive();
+        order.verify(workQueue).maintainVisibility(mongoDelivery);
+        order.verify(lease).check();
+        order.verify(workUnitExecutor).execute(unit, mongo);
+        order.verify(wait).accept(1000);
+        order.verify(lease).check();
+        order.verify(workUnitExecutor).execute(unit, mongo);
+        order.verify(wait).accept(2000);
+        order.verify(lease).check();
+        order.verify(workUnitExecutor).execute(unit, mongo);
+        order.verify(lease).close();
+        order.verify(lease).check();
+        order.verify(workQueue).acknowledge(mongoDelivery);
+        order.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void exhaustionLeavesNoAckAndUsesPollingBackoffWithoutAFailedEvent(CapturedOutput output) {
+        BridgeExecutionPlan mongo = new BridgeExecutionPlan(1, "test",
+                new ConnectorPlan("mongodb", Map.of()), plan.target(), "drop", "omit", List.of());
+        Delivery mongoDelivery = new Delivery(new WorkUnitMessage(unit, mongo), "mongo-receipt");
+        WorkQueue.Lease lease = mock(WorkQueue.Lease.class);
+        LongConsumer wait = mock(LongConsumer.class);
+        WorkerConsumer retrying = new WorkerConsumer(workQueue, workUnitExecutor, 2, wait);
+        when(workQueue.receive()).thenReturn(Optional.of(mongoDelivery));
+        when(workQueue.maintainVisibility(mongoDelivery)).thenReturn(lease);
+        when(workUnitExecutor.execute(unit, mongo)).thenAnswer(invocation -> {
+            MDC.put("phase", "source_read");
+            throw new MongoTimeoutException("temporary Mongo failure");
+        });
+        WorkerPollingTask polling = new WorkerPollingTask(retrying,
+                new WorkerBackoffProperties(null, null, null, null), () -> 0L, () -> 1.0);
+
+        polling.poll();
+        polling.poll();
+
+        verify(workUnitExecutor, times(3)).execute(unit, mongo);
+        verify(wait).accept(1000);
+        verify(wait).accept(2000);
+        verifyNoMoreInteractions(wait);
+        verify(lease).close();
+        verify(workQueue).receive();
+        verify(workQueue, never()).acknowledge(mongoDelivery);
+        assertTrue(output.getAll().contains("MONGODB_READ_RETRIES_EXHAUSTED"));
+        assertTrue(output.getAll().contains("failureDisposition=RETRYABLE"));
+        assertFalse(output.getOut().contains("\"type\":\"FAILED\""));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"target_write", "source_close", "source_read"})
+    void doesNotRetryOtherPhasesOrPermanentMongoReadErrors(String phase) {
+        BridgeExecutionPlan mongo = new BridgeExecutionPlan(1, "test",
+                new ConnectorPlan("mongodb", Map.of()), plan.target(), "drop", "omit", List.of());
+        Delivery mongoDelivery = new Delivery(new WorkUnitMessage(unit, mongo), "mongo-receipt");
+        LongConsumer wait = mock(LongConsumer.class);
+        WorkerConsumer retrying = new WorkerConsumer(workQueue, workUnitExecutor, 3, wait);
+        RuntimeException failure = "source_read".equals(phase)
+                ? new IllegalArgumentException("Invalid document") : new MongoTimeoutException("temporary failure");
+        when(workQueue.receive()).thenReturn(Optional.of(mongoDelivery));
+        when(workUnitExecutor.execute(unit, mongo)).thenAnswer(invocation -> {
+            MDC.put("phase", phase);
+            throw failure;
+        });
+
+        assertSame(failure, assertThrows(RuntimeException.class, retrying::processOne));
+        verifyNoInteractions(wait);
+        verify(workQueue, never()).acknowledge(mongoDelivery);
     }
 
     @Test

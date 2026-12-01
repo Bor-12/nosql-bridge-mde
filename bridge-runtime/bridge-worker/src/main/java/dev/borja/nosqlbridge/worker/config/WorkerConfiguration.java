@@ -40,12 +40,13 @@ public class WorkerConfiguration {
     }
 
     @Bean
-    public WorkerConsumer workerConsumer(ObjectProvider<WorkQueue> queues, WorkUnitExecutor executor) {
+    public WorkerConsumer workerConsumer(ObjectProvider<WorkQueue> queues, WorkUnitExecutor executor,
+            @Value("${bridge.worker.mongo-read-max-retries:3}") int mongoReadMaxRetries) {
         WorkQueue queue = queues.getIfAvailable();
         if (queue == null) {
             throw new IllegalStateException("Worker mode requires bridge.sqs.queue-url or a WorkQueue bean.");
         }
-        return new WorkerConsumer(queue, executor);
+        return new WorkerConsumer(queue, executor, mongoReadMaxRetries);
     }
 
     @Bean

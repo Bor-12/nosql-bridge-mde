@@ -3,7 +3,10 @@ spring:
     name: bridge-worker
 
 bridge:
+  mongodb:
+    socket-read-timeout: ${BRIDGE_MONGODB_SOCKET_READ_TIMEOUT:10s}
   worker:
+    mongo-read-max-retries: ${BRIDGE_WORKER_MONGO_READ_MAX_RETRIES:3}
     backoff:
       initial-delay: ${BRIDGE_WORKER_BACKOFF_INITIAL_DELAY:1s}
       max-delay: ${BRIDGE_WORKER_BACKOFF_MAX_DELAY:30s}

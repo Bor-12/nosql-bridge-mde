@@ -28,6 +28,20 @@ export class RunProgress {
     private readonly pendingAcks = new Set<string>();
     private readonly acknowledged = new Set<number>();
     get completedUnits(): number { return this.acknowledged.size; }
+    unacknowledgedRanges(): { first: number; last: number }[] | undefined {
+        const published = this.expected;
+        if (published === undefined) return undefined;
+        const ranges: { first: number; last: number }[] = [];
+        let next = 0;
+        const confirmed = [...this.acknowledged].filter(id => id < published).sort((a, b) => a - b);
+        for (const id of confirmed) {
+            if (next < id) ranges.push({ first: next, last: id - 1 });
+            next = id + 1;
+        }
+        if (next < published) ranges.push({ first: next, last: published - 1 });
+        return ranges;
+    }
+
     hasAcknowledged(event: RuntimeEvent): boolean {
         if (this.migrationId) return event.migrationId === this.migrationId && this.acknowledged.has(event.workUnitId!);
         return this.pendingAcks.has(`${event.migrationId}:${event.workUnitId}`);

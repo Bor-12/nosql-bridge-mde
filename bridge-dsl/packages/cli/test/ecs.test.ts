@@ -528,7 +528,10 @@ describe('ECS migration lifecycle through the provider', () => {
 
     it('times out when publication succeeds but ACKs never arrive', async () => {
         lab.acknowledged = false;
-        expect(await run(2)).toMatchObject({ status: 'timed_out', published: 2, acknowledged: 0, cleanupComplete: true });
+        const timeout = { status: 'timed_out', published: 2, acknowledged: 0, cleanupComplete: true,
+            unacknowledgedWorkUnitRanges: [{ first: 0, last: 1 }] };
+        expect(await run(2)).toMatchObject(timeout);
+        expect(await readReceipt()).toMatchObject({ result: timeout });
         expect(lab.scaled).toEqual([2, 0]);
     });
 

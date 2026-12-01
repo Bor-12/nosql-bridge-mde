@@ -259,7 +259,8 @@ async function execute(request: ExecutionRequest, deployment: EcsDeployment, par
     }
     const result = {
         status, id, migrationId: progress.migrationId, published: progress.expected, acknowledged: progress.completedUnits,
-        durationMs: Date.now() - started, cleanupComplete, message
+        durationMs: Date.now() - started, cleanupComplete, message,
+        ...(status === 'timed_out' && { unacknowledgedWorkUnitRanges: progress.unacknowledgedRanges() })
     };
     if (receiptSaved) {
         receipt.result = result;

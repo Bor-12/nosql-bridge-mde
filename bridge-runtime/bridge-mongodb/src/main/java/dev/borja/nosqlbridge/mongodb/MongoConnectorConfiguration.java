@@ -1,5 +1,9 @@
 package dev.borja.nosqlbridge.mongodb;
 
+import java.util.concurrent.TimeUnit;
+
+import com.mongodb.ConnectionString;
+import com.mongodb.MongoClientSettings;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import org.springframework.beans.factory.ObjectProvider;
@@ -16,7 +20,15 @@ public class MongoConnectorConfiguration {
     @Lazy
     @ConditionalOnMissingBean(MongoClient.class)
     public MongoClient mongoClient(MongoProperties properties) {
-        return MongoClients.create(properties.uri());
+        if (properties.socketReadTimeout() == null) return MongoClients.create(properties.uri());
+
+        // An explicit socketTimeoutMS in the URI takes precedence over the Worker default.
+        MongoClientSettings settings = MongoClientSettings.builder()
+                .applyToSocketSettings(socket ->
+                        socket.readTimeout((int) properties.socketReadTimeout().toMillis(), TimeUnit.MILLISECONDS))
+                .applyConnectionString(new ConnectionString(properties.uri()))
+                .build();
+        return MongoClients.create(settings);
     }
 
     @Bean

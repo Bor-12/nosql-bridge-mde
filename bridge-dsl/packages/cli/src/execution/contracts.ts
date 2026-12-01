@@ -14,6 +14,7 @@ export interface ExecutionResult {
     migrationId?: string;
     published?: number;
     acknowledged: number;
+    unacknowledgedWorkUnitRanges?: { first: number; last: number }[];
     durationMs: number;
     cleanupComplete: boolean;
     message?: string;

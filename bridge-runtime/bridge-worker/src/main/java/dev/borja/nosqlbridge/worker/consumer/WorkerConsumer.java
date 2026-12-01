@@ -3,6 +3,7 @@ package dev.borja.nosqlbridge.worker.consumer;
 import java.util.Optional;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,17 +25,33 @@ public class WorkerConsumer {
 
     private final WorkQueue workQueue;
     private final WorkUnitExecutor workUnitExecutor;
+    private final int mongoReadMaxRetries;
+    private final LongConsumer waitBeforeRetry;
     private volatile boolean stopping;
 
     public WorkerConsumer(WorkQueue workQueue, WorkUnitExecutor workUnitExecutor) {
+        this(workQueue, workUnitExecutor, 3);
+    }
+
+    public WorkerConsumer(WorkQueue workQueue, WorkUnitExecutor workUnitExecutor, int mongoReadMaxRetries) {
+        this(workQueue, workUnitExecutor, mongoReadMaxRetries, WorkerConsumer::sleepBeforeRetry);
+    }
+
+    WorkerConsumer(WorkQueue workQueue, WorkUnitExecutor workUnitExecutor, int mongoReadMaxRetries,
+            LongConsumer waitBeforeRetry) {
         if (workQueue == null) {
             throw new IllegalArgumentException("Work queue must not be null.");
         }
         if (workUnitExecutor == null) {
             throw new IllegalArgumentException("Work unit executor must not be null.");
         }
+        if (mongoReadMaxRetries < 0 || mongoReadMaxRetries > 10) {
+            throw new IllegalArgumentException("MongoDB read retries must be between 0 and 10.");
+        }
         this.workQueue = workQueue;
         this.workUnitExecutor = workUnitExecutor;
+        this.mongoReadMaxRetries = mongoReadMaxRetries;
+        this.waitBeforeRetry = waitBeforeRetry;
         LOGGER.atInfo().addKeyValue("eventName", "WORKER_ACK_LOGGING_READY")
                 .log("BRIDGE_WORKUNIT_ACK_LOGGING_READY schemaVersion=2");
     }
@@ -80,8 +97,7 @@ public class WorkerConsumer {
             WorkUnitResult result;
             WorkQueue.Lease lease = workQueue.maintainVisibility(delivery);
             try (lease) {
-                if (lease != null) lease.check();
-                result = workUnitExecutor.execute(message.workUnit(), message.plan());
+                result = executeWithMongoReadRetries(message, lease);
             }
             // Renewal is now stopped and any in-flight failure is visible;
             // no background renewal can race with this check or the ACK.
@@ -106,6 +122,51 @@ public class WorkerConsumer {
         } finally {
             if (previousContext == null) MDC.clear();
             else MDC.setContextMap(previousContext);
+        }
+    }
+
+    private WorkUnitResult executeWithMongoReadRetries(WorkUnitMessage message, WorkQueue.Lease lease) {
+        long backoffMs = 1000;
+        for (int retries = 0; ; retries++) {
+            if (lease != null) lease.check();
+            try {
+                return workUnitExecutor.execute(message.workUnit(), message.plan());
+            } catch (RuntimeException failure) {
+                String phase = MDC.get("phase");
+                boolean mongoRead = "mongodb".equals(MDC.get("sourceTechnology"))
+                        && ("source_open".equals(phase) || "source_read".equals(phase));
+                if (!mongoRead || stopping || Thread.currentThread().isInterrupted()
+                        || WorkerFailureClassifier.classify(failure) != WorkerFailureClassifier.Kind.TRANSIENT) {
+                    throw failure;
+                }
+                if (retries == mongoReadMaxRetries) {
+                    LOGGER.warn("MONGODB_READ_RETRIES_EXHAUSTED migrationId={} workUnitId={} phase={} retries={}",
+                            MDC.get("migrationId"), MDC.get("workUnitId"), phase, retries);
+                    throw failure;
+                }
+
+                LOGGER.warn("MONGODB_READ_RETRY migrationId={} workUnitId={} phase={} retry={} maxRetries={} delayMs={} errorType={}",
+                        MDC.get("migrationId"), MDC.get("workUnitId"), phase, retries + 1, mongoReadMaxRetries,
+                        backoffMs, failure.getClass().getName());
+                waitBeforeRetry.accept(backoffMs);
+                checkInterrupted();
+                if (stopping) throw failure;
+                backoffMs = Math.min(8000, backoffMs * 2);
+
+                // A failed cursor cannot be resumed. Replay the range under the same SQS lease.
+                MDC.remove("recordsReadSoFar");
+                MDC.remove("recordsWrittenConfirmedSoFar");
+                MDC.put("phase", "execute");
+            }
+        }
+    }
+
+    private static void sleepBeforeRetry(long delayMs) {
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("MongoDB read retry interrupted.", interrupted);
         }
     }
 

@@ -25,6 +25,10 @@ target
 
 /scripts/*
 
+# Experimento local F1
+/infra/tests/
+/Evidencias/
+
 # Terraform state, saved plans and local inputs
 **/.terraform/
 *.tfstate

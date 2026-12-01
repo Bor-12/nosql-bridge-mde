@@ -1,10 +1,14 @@
 package dev.borja.nosqlbridge.mongodb;
 
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
+import com.mongodb.MongoClientSettings;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.MockedStatic;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.NestedExceptionUtils;
@@ -21,6 +25,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 
 class MongoConnectorConfigurationTest {
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
@@ -89,6 +95,19 @@ class MongoConnectorConfigurationTest {
                     });
 
             clients.verifyNoInteractions();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"mongodb://localhost:27018, 10000", "mongodb://localhost:27018/?socketTimeoutMS=5000, 5000"})
+    void appliesWorkerReadTimeoutUnlessUriOverridesIt(String uri, int expectedMs) {
+        MongoClient client = mock(MongoClient.class);
+        try (MockedStatic<MongoClients> clients = mockStatic(MongoClients.class)) {
+            clients.when(() -> MongoClients.create(any(MongoClientSettings.class))).thenReturn(client);
+            contextRunner.withPropertyValues("bridge.mongodb.uri=" + uri, "bridge.mongodb.socket-read-timeout=10s")
+                    .run(context -> assertSame(client, context.getBean(MongoClient.class)));
+            clients.verify(() -> MongoClients.create(argThat((MongoClientSettings settings) ->
+                    settings.getSocketSettings().getReadTimeout(TimeUnit.MILLISECONDS) == expectedMs)));
         }
     }
 }
